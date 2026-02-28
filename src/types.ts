@@ -2,6 +2,19 @@ import { type WindowsVersionKey } from "./renderer/lib/constants";
 import { ContainerRuntimes } from "./renderer/lib/containers/common";
 import { type Winboat } from "./renderer/lib/winboat";
 
+export enum NetworkMode {
+    NAT = "nat",
+    BRIDGE = "bridge",
+}
+
+export type BridgeNetworkConfig = {
+    parentInterface: string;
+    subnet: string;
+    gateway: string;
+    ipAssignment: "dhcp" | "static";
+    staticIP?: string;
+};
+
 export type Specs = {
     cpuCores: number;
     ramGB: number;
@@ -56,7 +69,15 @@ export type ComposeConfig = {
     };
     networks?: {
         [key: string]: {
-            external: boolean;
+            external?: boolean;
+            driver?: string;
+            driver_opts?: { [key: string]: string };
+            ipam?: {
+                config: Array<{
+                    subnet: string;
+                    gateway: string;
+                }>;
+            };
         };
     };
     services: {
@@ -82,6 +103,11 @@ export type ComposeConfig = {
             cap_add: string[];
             stop_grace_period: string;
             restart: string;
+            networks?: {
+                [key: string]: {
+                    ipv4_address?: string;
+                };
+            };
             volumes: string[];
             devices: string[];
         };

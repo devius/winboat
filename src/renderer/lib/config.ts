@@ -1,6 +1,6 @@
 const fs: typeof import("fs") = require("node:fs");
 const path: typeof import("path") = require("node:path");
-import { type WinApp } from "../../types";
+import { type WinApp, type BridgeNetworkConfig, NetworkMode } from "../../types";
 import { WINBOAT_DIR } from "./constants";
 import { type PTSerializableDeviceInfo } from "./usbmanager";
 import { ContainerRuntimes } from "./containers/common";
@@ -69,6 +69,10 @@ export type WinboatConfigObj = {
     rdpArgs: RdpArg[];
     disableAnimations: boolean;
     containerRuntime: ContainerRuntimes;
+    networkConfig: {
+        mode: NetworkMode;
+        bridge?: BridgeNetworkConfig;
+    };
     versionData: WinboatVersionData;
     appsSortOrder: string;
 };
@@ -89,6 +93,9 @@ const defaultConfig: WinboatConfigObj = {
     disableAnimations: false,
     // TODO: Ideally should be podman once we flesh out everything
     containerRuntime: ContainerRuntimes.DOCKER,
+    networkConfig: {
+        mode: NetworkMode.NAT,
+    },
     versionData: {
         previous: currentVersion, // As of 0.9.0 this won't exist on the filesystem, so we just set it to the current version
         current: currentVersion

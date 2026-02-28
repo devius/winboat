@@ -1,4 +1,4 @@
-import { ComposeConfig } from "../../../types";
+import { ComposeConfig, NetworkMode } from "../../../types";
 import { WINBOAT_DIR } from "../constants";
 import { createLogger } from "../../utils/log";
 import { ComposePortEntry } from "../../utils/port";
@@ -17,16 +17,27 @@ export abstract class ContainerManager {
     abstract readonly executableAlias: string;
 
     abstract cachedPortMappings: ComposePortEntry[] | null;
+    abstract cachedContainerIP: string | null;
 
     abstract writeCompose(compose: ComposeConfig): void;
     abstract compose(direction: ComposeDirection, extraArgs?: ComposeArguments[]): Promise<void>;
     abstract container(action: ContainerAction): Promise<void>;
-    abstract port(): Promise<ComposePortEntry[]>;
+    abstract port(networkMode?: NetworkMode): Promise<ComposePortEntry[]>;
+    abstract inspectIP(): Promise<string | null>;
     abstract remove(): Promise<void>;
     abstract getStatus(): Promise<ContainerStatus>;
     abstract exists(): Promise<boolean>;
 
     abstract get containerName(): string;
+
+    async waitForContainerIP(maxRetries = 10, delayMs = 2000): Promise<string | null> {
+        for (let i = 0; i < maxRetries; i++) {
+            const ip = await this.inspectIP();
+            if (ip) return ip;
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+        }
+        return null;
+    }
 
     // static "abstract" function
     static async _getSpecs(): Promise<any> {

@@ -1,4 +1,4 @@
-import { ComposeConfig } from "../../../types";
+import { ComposeConfig, NetworkMode } from "../../../types";
 import { PODMAN_DEFAULT_COMPOSE } from "../../data/podman";
 import { WINBOAT_DIR } from "../constants";
 import {
@@ -52,6 +52,7 @@ export class PodmanContainer extends ContainerManager {
     executableAlias = "podman";
 
     cachedPortMappings: ComposePortEntry[] | null = null;
+    cachedContainerIP: string | null = null;
 
     constructor() {
         super();
@@ -99,7 +100,13 @@ export class PodmanContainer extends ContainerManager {
         }
     }
 
-    async port(): Promise<ComposePortEntry[]> {
+    async port(networkMode: NetworkMode = NetworkMode.NAT): Promise<ComposePortEntry[]> {
+        if (networkMode === NetworkMode.BRIDGE) {
+            containerLogger.info("Bridge mode active, skipping port mapping query");
+            this.cachedPortMappings = [];
+            return [];
+        }
+
         const args = ["port", this.containerName];
         const ret = [];
 
@@ -122,6 +129,27 @@ export class PodmanContainer extends ContainerManager {
         containerLogger.info("Podman container active port mappings: ", JSON.stringify(ret));
         this.cachedPortMappings = ret;
         return ret;
+    }
+
+    async inspectIP(): Promise<string | null> {
+        const args = [
+            "inspect",
+            "--format={{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+            this.containerName,
+        ];
+        try {
+            const { stdout } = await execFileAsync(this.executableAlias, args);
+            const ip = stdout.trim();
+            if (ip) {
+                this.cachedContainerIP = ip;
+                containerLogger.info(`Podman container IP: ${ip}`);
+                return ip;
+            }
+            return null;
+        } catch (e) {
+            containerLogger.error(`Failed to inspect container IP: ${e}`);
+            return null;
+        }
     }
 
     async remove(): Promise<void> {

@@ -1,4 +1,4 @@
-import { ComposeConfig } from "../../types";
+import { type BridgeNetworkConfig, type ComposeConfig } from "../../types";
 import { RESTART_ON_FAILURE } from "../lib/constants";
 
 export const PODMAN_DEFAULT_COMPOSE: ComposeConfig = {
@@ -44,3 +44,42 @@ export const PODMAN_DEFAULT_COMPOSE: ComposeConfig = {
         },
     },
 };
+
+export function createPodmanBridgeCompose(bridge: BridgeNetworkConfig): ComposeConfig {
+    const { NETWORK: _, ...envWithoutNetwork } = PODMAN_DEFAULT_COMPOSE.services.windows.environment;
+
+    const compose: ComposeConfig = {
+        ...PODMAN_DEFAULT_COMPOSE,
+        networks: {
+            winboat_macvlan: {
+                driver: "macvlan",
+                driver_opts: {
+                    parent: bridge.parentInterface,
+                },
+                ipam: {
+                    config: [
+                        {
+                            subnet: bridge.subnet,
+                            gateway: bridge.gateway,
+                        },
+                    ],
+                },
+            },
+        },
+        services: {
+            windows: {
+                ...PODMAN_DEFAULT_COMPOSE.services.windows,
+                environment: {
+                    ...envWithoutNetwork,
+                    DHCP: bridge.ipAssignment === "dhcp" ? "Y" : "N",
+                },
+                ports: [],
+                networks: bridge.ipAssignment === "static" && bridge.staticIP
+                    ? { winboat_macvlan: { ipv4_address: bridge.staticIP } }
+                    : { winboat_macvlan: {} },
+            },
+        },
+    };
+
+    return compose;
+}

@@ -1,4 +1,4 @@
-import { PortEntryProtocol } from "../../../types";
+import { NetworkMode, PortEntryProtocol } from "../../../types";
 import { ContainerManager } from "./container";
 import { DockerContainer, DockerSpecs } from "./docker";
 import { PodmanContainer, PodmanSpecs } from "./podman";
@@ -52,4 +52,21 @@ export function getActiveHostPort(
     return container.cachedPortMappings?.find(
         mapping => typeof mapping.container === "number" && mapping.container === port && mapping.protocol === protocol,
     )?.host as number;
+}
+
+export type ConnectionEndpoint = { host: string; port: number };
+
+export function getConnectionEndpoint(
+    container: ContainerManager,
+    port: CommonPorts,
+    networkMode: NetworkMode,
+    protocol: PortEntryProtocol = "tcp",
+): ConnectionEndpoint | undefined {
+    if (networkMode === NetworkMode.BRIDGE) {
+        if (!container.cachedContainerIP) return undefined;
+        return { host: container.cachedContainerIP, port };
+    }
+    const hostPort = getActiveHostPort(container, port, protocol);
+    if (!hostPort) return undefined;
+    return { host: "127.0.0.1", port: hostPort };
 }

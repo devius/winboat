@@ -69,8 +69,142 @@
                     v-model:value="autoStartContainer"
                 />
 
-                <!-- FreeRDP Port -->
+                <!-- Networking (Advanced) -->
+                <template v-if="wbConfig.config.advancedFeatures">
+                    <ConfigCard
+                        icon="mdi:lan"
+                        title="Network Mode"
+                        type="custom"
+                    >
+                        <template v-slot:desc>
+                            Controls how the Windows container connects to the network.
+                            <b>NAT</b> uses port forwarding through localhost.
+                            <b>Bridge</b> gives the container its own LAN IP via macvlan.
+                        </template>
+                        <x-select
+                            class="w-24"
+                            @change="(e: any) => (networkMode = e.detail.newValue)"
+                        >
+                            <x-menu>
+                                <x-menuitem :value="NetworkMode.NAT" :toggled="networkMode === NetworkMode.NAT">
+                                    <x-label>NAT</x-label>
+                                </x-menuitem>
+                                <x-menuitem :value="NetworkMode.BRIDGE" :toggled="networkMode === NetworkMode.BRIDGE">
+                                    <x-label>Bridge</x-label>
+                                </x-menuitem>
+                            </x-menu>
+                        </x-select>
+                    </ConfigCard>
+
+                    <template v-if="networkMode === NetworkMode.BRIDGE">
+                        <!-- macvlan shim info -->
+                        <x-card
+                            class="flex items-center py-2 w-full my-0 backdrop-blur-xl gap-4 backdrop-brightness-150 bg-blue-200/10"
+                        >
+                            <Icon class="inline-flex text-blue-400 size-8 shrink-0" icon="mdi:information"></Icon>
+                            <p class="my-0 text-sm font-normal text-blue-200">
+                                With macvlan, direct host-to-container communication requires a shim interface. WinBoat
+                                will automatically create and remove a
+                                <span class="font-mono bg-neutral-700 rounded-md px-1 py-0.5">winboat-shim</span>
+                                macvlan interface when the container starts/stops. This requires root privileges (you'll
+                                see a PolicyKit prompt on first use).
+                            </p>
+                        </x-card>
+
+                        <!-- Network Interface -->
+                        <ConfigCard
+                            icon="mdi:ethernet"
+                            title="Network Interface"
+                            desc="The physical network interface used for bridged networking"
+                            type="custom"
+                        >
+                            <x-select
+                                class="w-36"
+                                @change="(e: any) => onInterfaceSelected(e.detail.newValue)"
+                            >
+                                <x-menu>
+                                    <x-menuitem
+                                        v-for="iface in detectedInterfaces"
+                                        :key="iface.name"
+                                        :value="iface.name"
+                                        :toggled="bridgeInterface === iface.name"
+                                    >
+                                        <x-label>{{ iface.name }} ({{ iface.address }})</x-label>
+                                    </x-menuitem>
+                                </x-menu>
+                            </x-select>
+                        </ConfigCard>
+
+                        <!-- Subnet -->
+                        <ConfigCard
+                            icon="mdi:ip-network"
+                            title="Subnet"
+                            desc="The network subnet in CIDR notation (e.g. 192.168.1.0/24)"
+                            type="custom"
+                        >
+                            <x-input
+                                class="max-w-40 text-right text-[1.1rem]"
+                                :value="bridgeSubnet"
+                                @input="(e: any) => (bridgeSubnet = e.target.value)"
+                            />
+                        </ConfigCard>
+
+                        <!-- Gateway -->
+                        <ConfigCard
+                            icon="mdi:router-network"
+                            title="Gateway"
+                            desc="The network gateway IP address (usually your router)"
+                            type="custom"
+                        >
+                            <x-input
+                                class="max-w-40 text-right text-[1.1rem]"
+                                :value="bridgeGateway"
+                                @input="(e: any) => (bridgeGateway = e.target.value)"
+                            />
+                        </ConfigCard>
+
+                        <!-- IP Assignment -->
+                        <ConfigCard
+                            icon="mdi:ip"
+                            title="IP Assignment"
+                            desc="Whether the container should get its IP from DHCP or use a static address"
+                            type="custom"
+                        >
+                            <x-select
+                                class="w-24"
+                                @change="(e: any) => (bridgeIPAssignment = e.detail.newValue)"
+                            >
+                                <x-menu>
+                                    <x-menuitem value="dhcp" :toggled="bridgeIPAssignment === 'dhcp'">
+                                        <x-label>DHCP</x-label>
+                                    </x-menuitem>
+                                    <x-menuitem value="static" :toggled="bridgeIPAssignment === 'static'">
+                                        <x-label>Static</x-label>
+                                    </x-menuitem>
+                                </x-menu>
+                            </x-select>
+                        </ConfigCard>
+
+                        <!-- Static IP -->
+                        <ConfigCard
+                            v-if="bridgeIPAssignment === 'static'"
+                            icon="mdi:ip-outline"
+                            title="Static IP"
+                            desc="The static IP address to assign to the container"
+                            type="custom"
+                        >
+                            <x-input
+                                class="max-w-40 text-right text-[1.1rem]"
+                                :value="bridgeStaticIP"
+                                @input="(e: any) => (bridgeStaticIP = e.target.value)"
+                            />
+                        </ConfigCard>
+                    </template>
+                </template>
+
+                <!-- FreeRDP Port (hidden in bridge mode) -->
                 <ConfigCard
+                    v-show="networkMode !== NetworkMode.BRIDGE"
                     icon="lucide:ethernet-port"
                     title="FreeRDP Port"
                     desc="You can change what port FreeRDP uses to communicate with the VM"
@@ -460,7 +594,9 @@ import { computed, onMounted, ref, watch, reactive } from "vue";
 import { computedAsync } from "@vueuse/core";
 import { Winboat } from "../lib/winboat";
 import { ContainerRuntimes, ContainerStatus } from "../lib/containers/common";
-import type { ComposeConfig } from "../../types";
+import { NetworkMode, type BridgeNetworkConfig, type ComposeConfig } from "../../types";
+import { createDockerBridgeCompose } from "../data/docker";
+import { createPodmanBridgeCompose } from "../data/podman";
 import { getSpecs } from "../lib/specs";
 import { Icon } from "@iconify/vue";
 import { MultiMonitorMode, RdpArg, WinboatConfig } from "../lib/config";
@@ -498,6 +634,46 @@ const isApplyingChanges = ref(false);
 const resetQuestionCounter = ref(0);
 const isResettingWinboat = ref(false);
 const isUpdatingUSBPrerequisites = ref(false);
+
+// For Networking
+const networkMode = ref<NetworkMode>(NetworkMode.NAT);
+const origNetworkMode = ref<NetworkMode>(NetworkMode.NAT);
+const bridgeInterface = ref("");
+const origBridgeInterface = ref("");
+const bridgeSubnet = ref("");
+const origBridgeSubnet = ref("");
+const bridgeGateway = ref("");
+const origBridgeGateway = ref("");
+const bridgeIPAssignment = ref<"dhcp" | "static">("dhcp");
+const origBridgeIPAssignment = ref<"dhcp" | "static">("dhcp");
+const bridgeStaticIP = ref("");
+const origBridgeStaticIP = ref("");
+
+type NetworkInterface = { name: string; address: string; netmask: string; cidr: number };
+
+const detectedInterfaces = computed(() => {
+    const interfaces = os.networkInterfaces();
+    const result: NetworkInterface[] = [];
+    for (const [name, addrs] of Object.entries(interfaces)) {
+        if (!addrs) continue;
+        for (const addr of addrs) {
+            if (addr.family === "IPv4" && !addr.internal) {
+                result.push({ name, address: addr.address, netmask: addr.netmask, cidr: addr.cidr ?? 24 });
+            }
+        }
+    }
+    return result;
+});
+
+function onInterfaceSelected(ifaceName: string) {
+    bridgeInterface.value = ifaceName;
+    const iface = detectedInterfaces.value.find(i => i.name === ifaceName);
+    if (iface) {
+        const parts = iface.address.split(".");
+        bridgeSubnet.value = `${parts[0]}.${parts[1]}.${parts[2]}.0/${iface.cidr}`;
+        bridgeGateway.value = `${parts[0]}.${parts[1]}.${parts[2]}.1`;
+    }
+}
 
 // For USB Devices
 const availableDevices = ref<Device[]>([]);
@@ -554,6 +730,23 @@ async function assignValues() {
     freerdpPort.value = (portMapper.value.getShortPortMapping(GUEST_RDP_PORT)?.host as number) ?? GUEST_RDP_PORT;
     origFreerdpPort.value = freerdpPort.value;
 
+    // Network config
+    networkMode.value = wbConfig.config.networkConfig.mode;
+    origNetworkMode.value = networkMode.value;
+    const bridgeConf = wbConfig.config.networkConfig.bridge;
+    if (bridgeConf) {
+        bridgeInterface.value = bridgeConf.parentInterface;
+        bridgeSubnet.value = bridgeConf.subnet;
+        bridgeGateway.value = bridgeConf.gateway;
+        bridgeIPAssignment.value = bridgeConf.ipAssignment;
+        bridgeStaticIP.value = bridgeConf.staticIP ?? "";
+    }
+    origBridgeInterface.value = bridgeInterface.value;
+    origBridgeSubnet.value = bridgeSubnet.value;
+    origBridgeGateway.value = bridgeGateway.value;
+    origBridgeIPAssignment.value = bridgeIPAssignment.value;
+    origBridgeStaticIP.value = bridgeStaticIP.value;
+
     const specs = await getSpecs();
     maxRamGB.value = specs.ramGB;
     maxNumCores.value = specs.cpuCores;
@@ -585,17 +778,54 @@ async function saveCompose() {
 
     compose.value!.services.windows.restart = autoStartContainer.value ? RESTART_ON_FAILURE : RESTART_NO;
 
-    portMapper.value!.setShortPortMapping(GUEST_RDP_PORT, freerdpPort.value, {
-        protocol: "tcp",
-        hostIP: "127.0.0.1",
-    });
+    if (networkMode.value === NetworkMode.BRIDGE) {
+        // Bridge mode: apply macvlan network config, no port mappings
+        const bridgeConf: BridgeNetworkConfig = {
+            parentInterface: bridgeInterface.value,
+            subnet: bridgeSubnet.value,
+            gateway: bridgeGateway.value,
+            ipAssignment: bridgeIPAssignment.value,
+            staticIP: bridgeIPAssignment.value === "static" ? bridgeStaticIP.value : undefined,
+        };
 
-    portMapper.value!.setShortPortMapping(GUEST_RDP_PORT, freerdpPort.value, {
-        protocol: "udp",
-        hostIP: "127.0.0.1",
-    });
+        const bridgeCompose = wbConfig.config.containerRuntime === ContainerRuntimes.DOCKER
+            ? createDockerBridgeCompose(bridgeConf)
+            : createPodmanBridgeCompose(bridgeConf);
 
-    compose.value!.services.windows.ports = portMapper.value!.composeFormat;
+        compose.value!.services.windows.ports = [];
+        compose.value!.networks = bridgeCompose.networks;
+        compose.value!.services.windows.networks = bridgeCompose.services.windows.networks;
+        compose.value!.services.windows.environment.DHCP = bridgeConf.ipAssignment === "dhcp" ? "Y" : "N";
+
+        // Remove NETWORK env var for podman in bridge mode
+        if (wbConfig.config.containerRuntime === ContainerRuntimes.PODMAN) {
+            delete (compose.value!.services.windows.environment as any).NETWORK;
+        }
+
+        // Persist bridge config
+        wbConfig.config.networkConfig = { mode: NetworkMode.BRIDGE, bridge: bridgeConf };
+    } else {
+        // NAT mode: apply port mappings as before
+        portMapper.value!.setShortPortMapping(GUEST_RDP_PORT, freerdpPort.value, {
+            protocol: "tcp",
+            hostIP: "127.0.0.1",
+        });
+
+        portMapper.value!.setShortPortMapping(GUEST_RDP_PORT, freerdpPort.value, {
+            protocol: "udp",
+            hostIP: "127.0.0.1",
+        });
+
+        compose.value!.services.windows.ports = portMapper.value!.composeFormat;
+
+        // Clear bridge-specific fields
+        delete compose.value!.services.windows.networks;
+        delete (compose.value!.services.windows.environment as any).DHCP;
+        delete compose.value!.networks;
+
+        // Persist NAT config
+        wbConfig.config.networkConfig = { mode: NetworkMode.NAT };
+    }
 
     isApplyingChanges.value = true;
     try {
@@ -719,13 +949,22 @@ const usbPassthroughDisabled = computed(() => {
 });
 
 const saveButtonDisabled = computed(() => {
+    const hasNetworkChanges =
+        networkMode.value !== origNetworkMode.value ||
+        bridgeInterface.value !== origBridgeInterface.value ||
+        bridgeSubnet.value !== origBridgeSubnet.value ||
+        bridgeGateway.value !== origBridgeGateway.value ||
+        bridgeIPAssignment.value !== origBridgeIPAssignment.value ||
+        bridgeStaticIP.value !== origBridgeStaticIP.value;
+
     const hasResourceChanges =
         origNumCores.value !== numCores.value ||
         origRamGB.value !== ramGB.value ||
         shareFolder.value !== origShareFolder.value ||
         sharedFolderPath.value !== origSharedFolderPath.value ||
         (!Number.isNaN(freerdpPort.value) && freerdpPort.value !== origFreerdpPort.value) ||
-        autoStartContainer.value !== origAutoStartContainer.value;
+        autoStartContainer.value !== origAutoStartContainer.value ||
+        hasNetworkChanges;
 
     const shouldBeDisabled = errors.value?.length || !hasResourceChanges || isApplyingChanges.value;
 

@@ -1,12 +1,13 @@
 import { ref, type Ref } from "vue";
 import { WINBOAT_DIR } from "./constants";
-import type {
-    ComposeConfig,
-    CustomAppCallbacks,
-    GuestServerUpdateResponse,
-    GuestServerVersion,
-    Metrics,
-    WinApp,
+import {
+    NetworkMode,
+    type ComposeConfig,
+    type CustomAppCallbacks,
+    type GuestServerUpdateResponse,
+    type GuestServerVersion,
+    type Metrics,
+    type WinApp,
 } from "../../types";
 import { createLogger } from "../utils/log";
 import { AppIcons } from "../data/appicons";
@@ -20,7 +21,8 @@ import { assert } from "@vueuse/core";
 import { setIntervalImmediately } from "../utils/interval";
 import { ExecFileAsyncError } from "./exec-helper";
 import { ContainerManager, ContainerStatus } from "./containers/container";
-import { CommonPorts, ContainerRuntimes, createContainer, getActiveHostPort } from "./containers/common";
+import { CommonPorts, ContainerRuntimes, createContainer, getActiveHostPort, getConnectionEndpoint } from "./containers/common";
+import { createMacvlanShim, removeMacvlanShim, deriveShimIP } from "./macvlan-shim";
 
 const nodeFetch: typeof import("node-fetch").default = require("node-fetch");
 const fs: typeof import("fs") = require("node:fs");
@@ -93,8 +95,9 @@ const useOriginalIfUndefinedOrNull = (test: string | undefined, original: string
  */
 const customAppCallbacks: CustomAppCallbacks = {
     [CustomAppCommands.NOVNC_COMMAND]: (ctx: Winboat) => {
-        const novncHostPort = getActiveHostPort(ctx.containerMgr!, CommonPorts.NOVNC);
-        openLink(`http://127.0.0.1:${novncHostPort}`);
+        const networkMode = WinboatConfig.getInstance().config.networkConfig.mode;
+        const endpoint = getConnectionEndpoint(ctx.containerMgr!, CommonPorts.NOVNC, networkMode);
+        if (endpoint) openLink(`http://${endpoint.host}:${endpoint.port}`);
     },
 };
 
@@ -273,10 +276,30 @@ export class Winboat {
                 logger.info(`Winboat Container state changed to ${_containerStatus}`);
 
                 if (_containerStatus === ContainerStatus.RUNNING) {
-                    await this.containerMgr!.port(); // Cache active port mappings
+                    const networkMode = this.#wbConfig!.config.networkConfig.mode;
+                    if (networkMode === NetworkMode.BRIDGE) {
+                        await this.containerMgr!.waitForContainerIP();
+                        // Create macvlan shim for host-to-container communication
+                        const bridge = this.#wbConfig!.config.networkConfig.bridge;
+                        const containerIP = this.containerMgr!.cachedContainerIP;
+                        if (bridge && containerIP) {
+                            const shimIP = deriveShimIP(bridge.subnet);
+                            try {
+                                await createMacvlanShim(bridge.parentInterface, shimIP, containerIP);
+                                logger.info(`Created macvlan shim (${shimIP}) → container (${containerIP})`);
+                            } catch (e) {
+                                logger.warn("Failed to create macvlan shim, host-to-container may not work:", e);
+                            }
+                        }
+                    } else {
+                        await this.containerMgr!.port();
+                    }
                     await this.createAPIIntervals();
                 } else {
                     await this.destroyAPIIntervals();
+                    if (this.#wbConfig!.config.networkConfig.mode === NetworkMode.BRIDGE) {
+                        await removeMacvlanShim();
+                    }
                 }
             }
         }, 1000);
@@ -444,9 +467,15 @@ export class Winboat {
 
     async #connectQMPManager() {
         try {
+            const networkMode = this.#wbConfig!.config.networkConfig.mode;
+            const qmpEndpoint = getConnectionEndpoint(this.containerMgr!, CommonPorts.QMP, networkMode);
+            if (!qmpEndpoint) {
+                logger.error("QMP endpoint not available");
+                return;
+            }
             this.qmpMgr = await QMPManager.createConnection(
-                "127.0.0.1",
-                getActiveHostPort(this.containerMgr!, CommonPorts.QMP)!,
+                qmpEndpoint.host,
+                qmpEndpoint.port,
             ).catch(e => {
                 logger.error(e);
                 throw e;
@@ -499,6 +528,10 @@ export class Winboat {
     async stopContainer() {
         logger.info("Stopping WinBoat container...");
         this.containerActionLoading.value = true;
+        if (this.#wbConfig!.config.networkConfig.mode === NetworkMode.BRIDGE) {
+            await removeMacvlanShim();
+            logger.info("Removed macvlan shim interface");
+        }
         await this.containerMgr!.container("stop");
         logger.info("Successfully stopped WinBoat container");
         this.containerActionLoading.value = false;
@@ -521,6 +554,10 @@ export class Winboat {
     async pauseContainer() {
         logger.info("Pausing WinBoat container...");
         this.containerActionLoading.value = true;
+        if (this.#wbConfig!.config.networkConfig.mode === NetworkMode.BRIDGE) {
+            await removeMacvlanShim();
+            logger.info("Removed macvlan shim interface");
+        }
         await this.containerMgr!.container("pause");
         logger.info("Successfully paused WinBoat container");
         this.containerActionLoading.value = false;
@@ -630,7 +667,12 @@ export class Winboat {
         const cleanAppName = app.Name.replaceAll(/[,.'"]/g, "");
         const { username, password } = this.getCredentials();
 
-        const rdpHostPort = getActiveHostPort(this.containerMgr!, CommonPorts.RDP)!;
+        const networkMode = this.#wbConfig!.config.networkConfig.mode;
+        const rdpEndpoint = getConnectionEndpoint(this.containerMgr!, CommonPorts.RDP, networkMode);
+        if (!rdpEndpoint) {
+            logger.error("RDP endpoint not available");
+            return;
+        }
 
         logger.info(`Launching app: ${app.Name} at path ${app.Path}`);
 
@@ -648,7 +690,7 @@ export class Winboat {
                 useOriginalIfUndefinedOrNull(replacementArgs?.find(r => argStr === r.original?.trim())?.newArg, argStr),
             )
             .concat(newArgs);
-        let args = [`/u:${username}`, `/p:${password}`, `/v:127.0.0.1`, `/port:${rdpHostPort}`, ...combinedArgs];
+        let args = [`/u:${username}`, `/p:${password}`, `/v:${rdpEndpoint.host}`, `/port:${rdpEndpoint.port}`, ...combinedArgs];
 
         if (app.Path == InternalApps.WINDOWS_DESKTOP) {
             args = args.concat([
@@ -804,10 +846,11 @@ export class Winboat {
     }
 
     get apiUrl(): string | undefined {
-        const apiPort = getActiveHostPort(this.containerMgr!, CommonPorts.API);
+        const networkMode = this.#wbConfig!.config.networkConfig.mode;
+        const endpoint = getConnectionEndpoint(this.containerMgr!, CommonPorts.API, networkMode);
 
-        if (!apiPort) return undefined;
+        if (!endpoint) return undefined;
 
-        return `http://127.0.0.1:${apiPort}`;
+        return `http://${endpoint.host}:${endpoint.port}`;
     }
 }

@@ -1,11 +1,12 @@
-import { type InstallConfiguration } from "../../types";
+import { NetworkMode, type InstallConfiguration } from "../../types";
 import { WINBOAT_DIR } from "./constants";
 import { createLogger } from "../utils/log";
 import { createNanoEvents, type Emitter } from "nanoevents";
 import { Winboat } from "./winboat";
 import { ContainerManager } from "./containers/container";
 import { WinboatConfig } from "./config";
-import { CommonPorts, createContainer, getActiveHostPort } from "./containers/common";
+import { CommonPorts, createContainer, getActiveHostPort, getConnectionEndpoint } from "./containers/common";
+import { createMacvlanShim, deriveShimIP } from "./macvlan-shim";
 
 const fs: typeof import("fs") = require("fs");
 const path: typeof import("path") = require("path");
@@ -208,14 +209,35 @@ export class InstallManager {
         this.changeState(InstallStates.STARTING_CONTAINER);
         logger.info("Starting container...");
 
+        const networkMode = WinboatConfig.getInstance().config.networkConfig.mode;
+
         // Start the container
         await this.container.compose("up");
 
-        // Cache ports
-        await this.container.port();
+        // Cache ports or resolve container IP depending on network mode
+        if (networkMode === NetworkMode.BRIDGE) {
+            await this.container.waitForContainerIP();
+            // Create macvlan shim for host-to-container communication
+            const bridge = WinboatConfig.getInstance().config.networkConfig.bridge;
+            const containerIP = this.container.cachedContainerIP;
+            if (bridge && containerIP) {
+                const shimIP = deriveShimIP(bridge.subnet);
+                try {
+                    await createMacvlanShim(bridge.parentInterface, shimIP, containerIP);
+                    logger.info(`Created macvlan shim (${shimIP}) → container (${containerIP})`);
+                } catch (e) {
+                    logger.warn("Failed to create macvlan shim:", e);
+                }
+            }
+        } else {
+            await this.container.port();
+        }
 
         // emit vnc port event
-        this.emitter.emit("vncPortChanged", getActiveHostPort(this.container, CommonPorts.NOVNC)!);
+        const vncEndpoint = getConnectionEndpoint(this.container, CommonPorts.NOVNC, networkMode);
+        if (vncEndpoint) {
+            this.emitter.emit("vncPortChanged", vncEndpoint.port);
+        }
 
         logger.info("Container started successfully.");
     }
@@ -227,11 +249,16 @@ export class InstallManager {
         this.changeState(InstallStates.MONITORING_PREINSTALL);
         logger.info("Starting preinstall monitoring...");
 
+        const networkMode = WinboatConfig.getInstance().config.networkConfig.mode;
         const re = new RegExp(/>([^<]+)</);
         while (true) {
             try {
-                const vncHostPort = getActiveHostPort(this.container, CommonPorts.NOVNC)!;
-                const response = await nodeFetch(`http://127.0.0.1:${vncHostPort}/msg.html`, {
+                const vncEndpoint = getConnectionEndpoint(this.container, CommonPorts.NOVNC, networkMode);
+                if (!vncEndpoint) {
+                    await this.sleep(500);
+                    continue;
+                }
+                const response = await nodeFetch(`http://${vncEndpoint.host}:${vncEndpoint.port}/msg.html`, {
                     signal: AbortSignal.timeout(500),
                 });
 
@@ -262,14 +289,19 @@ export class InstallManager {
         this.changeState(InstallStates.INSTALLING_WINDOWS);
         logger.info("Waiting for WinBoat Guest Server to wrap up installation...");
 
+        const networkMode = WinboatConfig.getInstance().config.networkConfig.mode;
         let attempts = 0;
 
         while (true) {
             const start = performance.now();
 
             try {
-                const apiHostPort = getActiveHostPort(this.container, CommonPorts.API)!;
-                const res = await nodeFetch(`http://127.0.0.1:${apiHostPort}/health`, {
+                const apiEndpoint = getConnectionEndpoint(this.container, CommonPorts.API, networkMode);
+                if (!apiEndpoint) {
+                    await this.sleep(5000 - (performance.now() - start));
+                    continue;
+                }
+                const res = await nodeFetch(`http://${apiEndpoint.host}:${apiEndpoint.port}/health`, {
                     signal: AbortSignal.timeout(5000),
                 });
 
