@@ -22,7 +22,7 @@ import { setIntervalImmediately } from "../utils/interval";
 import { ExecFileAsyncError } from "./exec-helper";
 import { ContainerManager, ContainerStatus } from "./containers/container";
 import { CommonPorts, ContainerRuntimes, createContainer, getActiveHostPort, getConnectionEndpoint } from "./containers/common";
-import { createMacvlanShim, removeMacvlanShim, deriveShimIP } from "./macvlan-shim";
+import { startProxyContainer, stopProxyContainer } from "./macvlan-shim";
 
 const nodeFetch: typeof import("node-fetch").default = require("node-fetch");
 const fs: typeof import("fs") = require("node:fs");
@@ -279,16 +279,14 @@ export class Winboat {
                     const networkMode = this.#wbConfig!.config.networkConfig.mode;
                     if (networkMode === NetworkMode.BRIDGE) {
                         await this.containerMgr!.waitForContainerIP();
-                        // Create macvlan shim for host-to-container communication
-                        const bridge = this.#wbConfig!.config.networkConfig.bridge;
+                        // Start sidecar proxy for host-to-container communication
                         const containerIP = this.containerMgr!.cachedContainerIP;
-                        if (bridge && containerIP) {
-                            const shimIP = deriveShimIP(bridge.subnet);
+                        if (containerIP) {
                             try {
-                                await createMacvlanShim(bridge.parentInterface, shimIP, containerIP);
-                                logger.info(`Created macvlan shim (${shimIP}) → container (${containerIP})`);
+                                await startProxyContainer(this.containerMgr!.executableAlias, containerIP);
+                                logger.info(`Started sidecar proxy → container (${containerIP})`);
                             } catch (e) {
-                                logger.warn("Failed to create macvlan shim, host-to-container may not work:", e);
+                                logger.warn("Failed to start sidecar proxy, host-to-container may not work:", e);
                             }
                         }
                     } else {
@@ -298,7 +296,7 @@ export class Winboat {
                 } else {
                     await this.destroyAPIIntervals();
                     if (this.#wbConfig!.config.networkConfig.mode === NetworkMode.BRIDGE) {
-                        await removeMacvlanShim();
+                        await stopProxyContainer(this.containerMgr!.executableAlias);
                     }
                 }
             }
@@ -529,8 +527,8 @@ export class Winboat {
         logger.info("Stopping WinBoat container...");
         this.containerActionLoading.value = true;
         if (this.#wbConfig!.config.networkConfig.mode === NetworkMode.BRIDGE) {
-            await removeMacvlanShim();
-            logger.info("Removed macvlan shim interface");
+            await stopProxyContainer(this.containerMgr!.executableAlias);
+            logger.info("Stopped sidecar proxy container");
         }
         await this.containerMgr!.container("stop");
         logger.info("Successfully stopped WinBoat container");
@@ -555,8 +553,8 @@ export class Winboat {
         logger.info("Pausing WinBoat container...");
         this.containerActionLoading.value = true;
         if (this.#wbConfig!.config.networkConfig.mode === NetworkMode.BRIDGE) {
-            await removeMacvlanShim();
-            logger.info("Removed macvlan shim interface");
+            await stopProxyContainer(this.containerMgr!.executableAlias);
+            logger.info("Stopped sidecar proxy container");
         }
         await this.containerMgr!.container("pause");
         logger.info("Successfully paused WinBoat container");

@@ -24,7 +24,6 @@ export const DOCKER_DEFAULT_COMPOSE: ComposeConfig = {
                 ARGUMENTS: "-qmp tcp:0.0.0.0:7149,server,wait=off",
             },
             cap_add: ["NET_ADMIN"],
-            privileged: true,
             ports: [
                 "127.0.0.1:47270-47279:8006", // VNC Web Interface
                 "127.0.0.1:47280-47289:7148", // Winboat Guest Server API
@@ -37,7 +36,6 @@ export const DOCKER_DEFAULT_COMPOSE: ComposeConfig = {
             volumes: [
                 "data:/storage",
                 "${HOME}:/shared",
-                "/dev/bus/usb:/dev/bus/usb", // QEMU Dynamic USB Passthrough
                 "./oem:/oem",
             ],
             devices: ["/dev/kvm"],

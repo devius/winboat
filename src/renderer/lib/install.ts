@@ -6,7 +6,7 @@ import { Winboat } from "./winboat";
 import { ContainerManager } from "./containers/container";
 import { WinboatConfig } from "./config";
 import { CommonPorts, createContainer, getActiveHostPort, getConnectionEndpoint } from "./containers/common";
-import { createMacvlanShim, deriveShimIP } from "./macvlan-shim";
+import { startProxyContainer } from "./macvlan-shim";
 
 const fs: typeof import("fs") = require("fs");
 const path: typeof import("path") = require("path");
@@ -217,16 +217,14 @@ export class InstallManager {
         // Cache ports or resolve container IP depending on network mode
         if (networkMode === NetworkMode.BRIDGE) {
             await this.container.waitForContainerIP();
-            // Create macvlan shim for host-to-container communication
-            const bridge = WinboatConfig.getInstance().config.networkConfig.bridge;
+            // Start sidecar proxy for host-to-container communication
             const containerIP = this.container.cachedContainerIP;
-            if (bridge && containerIP) {
-                const shimIP = deriveShimIP(bridge.subnet);
+            if (containerIP) {
                 try {
-                    await createMacvlanShim(bridge.parentInterface, shimIP, containerIP);
-                    logger.info(`Created macvlan shim (${shimIP}) → container (${containerIP})`);
+                    await startProxyContainer(this.container.executableAlias, containerIP);
+                    logger.info(`Started sidecar proxy → container (${containerIP})`);
                 } catch (e) {
-                    logger.warn("Failed to create macvlan shim:", e);
+                    logger.warn("Failed to start sidecar proxy:", e);
                 }
             }
         } else {

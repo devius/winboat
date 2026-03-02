@@ -97,17 +97,17 @@
                     </ConfigCard>
 
                     <template v-if="networkMode === NetworkMode.BRIDGE">
-                        <!-- macvlan shim info -->
+                        <!-- sidecar proxy info -->
                         <x-card
                             class="flex items-center py-2 w-full my-0 backdrop-blur-xl gap-4 backdrop-brightness-150 bg-blue-200/10"
                         >
                             <Icon class="inline-flex text-blue-400 size-8 shrink-0" icon="mdi:information"></Icon>
                             <p class="my-0 text-sm font-normal text-blue-200">
-                                With macvlan, direct host-to-container communication requires a shim interface. WinBoat
-                                will automatically create and remove a
-                                <span class="font-mono bg-neutral-700 rounded-md px-1 py-0.5">winboat-shim</span>
-                                macvlan interface when the container starts/stops. This requires root privileges (you'll
-                                see a PolicyKit prompt on first use).
+                                With macvlan, direct host-to-container communication requires a proxy. WinBoat
+                                will automatically start and stop a
+                                <span class="font-mono bg-neutral-700 rounded-md px-1 py-0.5">winboat-proxy</span>
+                                sidecar container that forwards traffic between the host and the Windows container.
+                                No root privileges are required.
                             </p>
                         </x-card>
 
